@@ -18,6 +18,377 @@
   let activeResultTab = 'all';
   let lastEvaluation = null;
   let lastInput = null;
+  let lastInputSignature = '';
+
+  // One-Pager AI Summary State
+  const onePagerState = {
+    config: null,
+    selectedModelKey: 'medgemma2:google/medgemma-2-26B-A4B-it',
+    loading: false,
+    error: null,
+    errorCode: null,
+    data: null,
+    generatedForSignature: '',
+    copied: false,
+  };
+
+  function getEnginePayloadFromKey(key) {
+    if (key.startsWith('gemini:')) {
+      return { engine: 'gemini', medgemmaVariant: null, geminiVariant: key.slice('gemini:'.length) };
+    }
+    if (key === 'gemini') {
+      return { engine: 'gemini', medgemmaVariant: null, geminiVariant: 'gemini-4-hydrogen' };
+    }
+    const variant = key.startsWith('medgemma2:') ? key.slice('medgemma2:'.length) : 'google/medgemma-2-26B-A4B-it';
+    return { engine: 'medgemma2', medgemmaVariant: variant, geminiVariant: null };
+  }
+
+  async function loadSummaryConfig() {
+    try {
+      const resp = await fetch('/api/summary-config', {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok) return;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) return;
+      const cfg = await resp.json();
+      if (!cfg || typeof cfg !== 'object') return;
+      onePagerState.config = cfg;
+      if (cfg.medgemmaConfigured) {
+        onePagerState.selectedModelKey = `medgemma2:${cfg.defaultMedgemmaModel || 'google/medgemma-2-26B-A4B-it'}`;
+      } else if (cfg.geminiConfigured) {
+        onePagerState.selectedModelKey = `gemini:${cfg.defaultGeminiModel || 'gemini-4-hydrogen'}`;
+      }
+      if (lastEvaluation && lastInput) {
+        renderResults(lastEvaluation, lastInput);
+      }
+    } catch {
+      // Leave defaults; generate endpoint will report accurate server status if invoked
+    }
+  }
+
+  function isValidOnePagerPayload(payload) {
+    return Boolean(
+      payload &&
+      typeof payload === 'object' &&
+      payload.summary &&
+      typeof payload.summary === 'object' &&
+      payload.meta &&
+      typeof payload.meta === 'object' &&
+      payload.snapshot &&
+      typeof payload.snapshot === 'object'
+    );
+  }
+
+  function safeList(arr) {
+    return Array.isArray(arr) ? arr.filter((item) => typeof item === 'string' && item.trim()) : [];
+  }
+
+  function formatPlainTextOnePager(payload) {
+    if (!isValidOnePagerPayload(payload)) return '';
+    const { summary, meta, snapshot } = payload;
+    const urgency = typeof summary.urgencyLevel === 'string' ? summary.urgencyLevel : 'priority';
+    const lipid = summary.lipidManagementPlan && typeof summary.lipidManagementPlan === 'object'
+      ? summary.lipidManagementPlan
+      : {};
+    const lines = [
+      'FINAL CLINICAL ONE-PAGER — MULTI-PROTOCOL CARDIOVASCULAR RISK ANALYSIS',
+      `Generated: ${meta.generatedAt ? new Date(meta.generatedAt).toLocaleString() : 'N/A'} | Model: ${meta.providerLabel || 'AI Model'} (${meta.modelId || 'N/A'})`,
+      `Patient: ${snapshot.age ?? 'N/A'}y ${snapshot.sex ? snapshot.sex.toUpperCase() : 'N/A'} · ${snapshot.ethnicity || 'Indian'} | Urgency: ${urgency.toUpperCase()}`,
+      '',
+      `EXECUTIVE HEADLINE: ${summary.executiveHeadline || ''}`,
+      '',
+      'CALCULATED PROTOCOL SCORECARD:',
+      `- LAI 2023 Consensus IV: ${snapshot.laiTier || 'N/A'} (LDL-C target: ${snapshot.ldlTarget || 'N/A'}, Non-HDL-C: ${snapshot.nonHdlTarget || 'N/A'}, ApoB: ${snapshot.apoBTarget || 'N/A'})`,
+      `- ASCVD Protocol: PCE 10-Yr ${snapshot.pce10Yr != null ? snapshot.pce10Yr + '%' : 'N/A'} | PREVENT 10-Yr ${snapshot.prevent10Yr != null ? snapshot.prevent10Yr + '%' : 'N/A'} | PREVENT 30-Yr ${snapshot.prevent30Yr != null ? snapshot.prevent30Yr + '%' : 'N/A'} | ACC Lifetime ${snapshot.accLifetime != null ? snapshot.accLifetime + '%' : 'N/A'}`,
+      `- QRISK3 Protocol: 10-Yr ${snapshot.qrisk10Yr != null ? snapshot.qrisk10Yr + '%' : 'N/A'} | Lifetime ${snapshot.qriskLifetime != null ? snapshot.qriskLifetime + '%' : 'N/A'}`,
+      '',
+      'CLINICAL SYNTHESIS:',
+      summary.clinicalSynthesis || '',
+      '',
+      'CROSS-PROTOCOL RECONCILIATION:',
+      summary.crossProtocolReconciliation || '',
+      '',
+      'LIPID MANAGEMENT PLAN:',
+      `- Targets: ${lipid.primaryTargets || 'See LAI 2023 targets'}`,
+      `- Estimated LDL-C Reduction: ${lipid.estimatedLdlReductionNeeded || 'Assess baseline LDL-C'}`,
+      ...safeList(lipid.pharmacotherapyStrategy).map((s) => `- ${s}`),
+      '',
+      'NON-LIPID RISK REDUCTION:',
+      ...safeList(summary.nonLipidRiskReduction).map((s) => `- ${s}`),
+      '',
+      'DIAGNOSTIC & FOLLOW-UP PLAN:',
+      ...safeList(summary.diagnosticAndFollowUp).map((s) => `- ${s}`),
+      '',
+      'PATIENT COUNSELING POINTS:',
+      ...safeList(summary.patientCounselingPoints).map((s) => `- ${s}`),
+      '',
+      'CAVEATS & CLINICAL BOUNDARIES:',
+      ...safeList(summary.caveatsAndLimitations).map((s) => `- ${s}`),
+    ];
+    return lines.join('\n');
+  }
+
+  async function requestOnePagerSummary() {
+    if (!lastInput || !lastEvaluation || lastEvaluation.status === 'conflict') return;
+
+    onePagerState.loading = true;
+    onePagerState.error = null;
+    onePagerState.errorCode = null;
+    onePagerState.copied = false;
+    renderResults(lastEvaluation, lastInput);
+
+    const reqSignature = lastInputSignature;
+    const { engine, medgemmaVariant, geminiVariant } = getEnginePayloadFromKey(onePagerState.selectedModelKey);
+
+    try {
+      const resp = await fetch('/api/clinical-summary', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          input: lastInput,
+          engine,
+          medgemmaVariant,
+          geminiVariant,
+        }),
+      });
+
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      const body = contentType.includes('application/json')
+        ? await resp.json().catch(() => null)
+        : null;
+
+      if (!resp.ok) {
+        onePagerState.error = (body && body.error) || `Summary generation failed (HTTP ${resp.status}).`;
+        onePagerState.errorCode = (body && body.code) || null;
+      } else if (!isValidOnePagerPayload(body)) {
+        onePagerState.error = (body && body.error) || 'Received an unexpected non-JSON or incomplete response from /api/clinical-summary. Please reload the preview and try again.';
+        onePagerState.errorCode = 'INVALID_RESPONSE';
+      } else {
+        onePagerState.data = body;
+        onePagerState.generatedForSignature = reqSignature;
+        onePagerState.error = null;
+        onePagerState.errorCode = null;
+      }
+    } catch {
+      onePagerState.error = 'Network error contacting /api/clinical-summary. Verify the local server is running.';
+      onePagerState.errorCode = 'NETWORK_ERROR';
+    } finally {
+      onePagerState.loading = false;
+      if (lastEvaluation && lastInput) {
+        renderResults(lastEvaluation, lastInput);
+      }
+    }
+  }
+
+  function renderOnePagerSection(res, p) {
+    const cfg = onePagerState.config;
+    const mgReady = Boolean(cfg && cfg.medgemmaConfigured);
+    const gemReady = Boolean(cfg && cfg.geminiConfigured);
+    const isStale = Boolean(onePagerState.data && onePagerState.generatedForSignature !== lastInputSignature);
+
+    const optionsHtml = `
+      <option value="medgemma2:google/medgemma-2-26B-A4B-it" ${onePagerState.selectedModelKey === 'medgemma2:google/medgemma-2-26B-A4B-it' ? 'selected' : ''}>
+        MedGemma 2 · 26B-A4B MoE ${mgReady ? '(Connected)' : '(Endpoint Needed)'}
+      </option>
+      <option value="medgemma2:google/medgemma-2-E4B-it" ${onePagerState.selectedModelKey === 'medgemma2:google/medgemma-2-E4B-it' ? 'selected' : ''}>
+        MedGemma 2 · E4B Compact ${mgReady ? '(Connected)' : '(Endpoint Needed)'}
+      </option>
+      <option value="gemini:gemini-4-hydrogen" ${onePagerState.selectedModelKey === 'gemini:gemini-4-hydrogen' ? 'selected' : ''}>
+        Gemini 4 Hydrogen · Free-Tier Eligible ${gemReady ? '(Connected)' : '(Key Needed)'}
+      </option>
+      <option value="gemini:gemini-3.1-flash-lite" ${onePagerState.selectedModelKey === 'gemini:gemini-3.1-flash-lite' ? 'selected' : ''}>
+        Gemini 3.1 Flash Lite · Free-Tier Eligible ${gemReady ? '(Connected)' : '(Key Needed)'}
+      </option>
+      <option value="gemini:gemini-4-neon" ${onePagerState.selectedModelKey === 'gemini:gemini-4-neon' ? 'selected' : ''}>
+        Gemini 4 Neon · Clinical Reasoning ${gemReady ? '(Connected)' : '(Key Needed)'}
+      </option>
+    `;
+
+    const statusHint = mgReady
+      ? 'MedGemma 2 server endpoint connected. Select MedGemma 2 or Gemini 4 to synthesize all three protocols into a print-ready one-pager.'
+      : gemReady
+        ? 'Your Gemini API key is connected for Gemini 4 Hydrogen, Gemini 3.1 Flash Lite, and Gemini 4 Neon. To also enable MedGemma 2 (26B-A4B / E4B), add MEDGEMMA_ENDPOINT_URL in Settings → Secrets.'
+        : 'Connect a MedGemma 2 endpoint via MEDGEMMA_ENDPOINT_URL or attach a Gemini API key in Settings → Secrets.';
+
+    let bodyHtml = '';
+
+    if (onePagerState.loading) {
+      bodyHtml = `
+        <div class="onepager-loading" aria-busy="true">
+          <div class="skeleton-line wide"></div>
+          <div class="skeleton-line med"></div>
+          <div class="skeleton-line wide"></div>
+          <div class="skeleton-line short"></div>
+          <p class="muted-note">Synthesizing LAI 2023, ASCVD (PCE / PREVENT / Lifetime), and QRISK3 outputs into a single-page clinical summary…</p>
+        </div>
+      `;
+    } else if (onePagerState.error) {
+      const showSwitchToGemini = onePagerState.errorCode === 'MEDGEMMA_NOT_CONFIGURED' && gemReady;
+      bodyHtml = `
+        <div class="onepager-error" role="alert">
+          <strong>Unable to Generate One-Pager</strong>
+          <div>${esc(onePagerState.error)}</div>
+          ${showSwitchToGemini ? `
+            <div class="onepager-error-actions">
+              <button type="button" class="btn-primary" id="switch-to-gemini-btn">Generate Now with Gemini 4 Hydrogen</button>
+            </div>` : ''}
+        </div>
+      `;
+    } else if (isValidOnePagerPayload(onePagerState.data)) {
+      const { summary, meta, snapshot } = onePagerState.data;
+      const urgencyLevel = ['routine', 'priority', 'urgent'].includes(summary.urgencyLevel)
+        ? summary.urgencyLevel
+        : 'priority';
+      const urgencyClass = `urgency-${urgencyLevel}`;
+      const generatedTime = meta.generatedAt
+        ? new Date(meta.generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+        : 'Just now';
+      const lipid = summary.lipidManagementPlan && typeof summary.lipidManagementPlan === 'object'
+        ? summary.lipidManagementPlan
+        : {};
+
+      const staleHtml = isStale
+        ? `<div class="onepager-stale-banner">
+            <span>Clinical parameters changed after this summary was generated.</span>
+            <button type="button" class="btn-ghost" id="refresh-stale-onepager-btn">Regenerate</button>
+          </div>`
+        : '';
+
+      const bpStr = p.sbp !== null ? `${p.sbp}/${p.dbp ?? '—'} mmHg` : 'BP not entered';
+      const ldlStr = p.ldl !== null ? `LDL ${p.ldl}` : 'LDL —';
+      const nonHdlStr = res.derived.nonHdl !== null ? `Non-HDL ${res.derived.nonHdl}` : 'Non-HDL —';
+
+      bodyHtml = `
+        ${staleHtml}
+        <div class="onepager-sheet" id="clinical-onepager-sheet">
+          <div class="sheet-header">
+            <div>
+              <div class="sheet-kicker">Final Clinical One-Pager · Multi-Protocol Synthesis</div>
+              <h4>Cardiovascular Risk Summary &amp; Management Plan</h4>
+              <div class="sheet-meta">
+                Patient: ${snapshot.age ?? '—'}y ${snapshot.sex ? esc(snapshot.sex.charAt(0).toUpperCase() + snapshot.sex.slice(1)) : '—'} · ${esc(snapshot.ethnicity || 'Indian')} · Generated ${esc(generatedTime)}
+              </div>
+            </div>
+            <div class="sheet-attribution">
+              <div class="urgency-label ${urgencyClass}">Urgency: ${esc(urgencyLevel)}</div>
+              <div class="model-attribution">${esc(meta.providerLabel || 'Clinical AI')}</div>
+              <div class="model-attribution">${esc(meta.modelId || '')}</div>
+            </div>
+          </div>
+
+          <div class="sheet-headline ${urgencyLevel === 'urgent' || snapshot.severeBP ? 'is-urgent' : ''}">
+            ${esc(summary.executiveHeadline || 'Multi-protocol cardiovascular risk assessment completed.')}
+          </div>
+
+          <div class="sheet-scorecard">
+            <div class="scorecard-cell">
+              <div class="scorecard-k">LAI 2023 Consensus IV</div>
+              <div class="scorecard-v tone-${esc(snapshot.laiTone || 'neutral')}">${esc(snapshot.laiTier || 'N/A')}</div>
+              <div class="scorecard-sub mono">LDL ${esc(snapshot.ldlTarget || '—')}</div>
+            </div>
+            <div class="scorecard-cell">
+              <div class="scorecard-k">ASCVD (PCE / PREVENT)</div>
+              <div class="scorecard-v">${typeof snapshot.pce10Yr === 'number' ? snapshot.pce10Yr.toFixed(1) + '%' : '—'} / ${typeof snapshot.prevent10Yr === 'number' ? snapshot.prevent10Yr.toFixed(1) + '%' : '—'}</div>
+              <div class="scorecard-sub mono">30y: ${typeof snapshot.prevent30Yr === 'number' ? snapshot.prevent30Yr.toFixed(1) + '%' : '—'} · Life: ${typeof snapshot.accLifetime === 'number' ? snapshot.accLifetime + '%' : '—'}</div>
+            </div>
+            <div class="scorecard-cell">
+              <div class="scorecard-k">QRISK3 Protocol</div>
+              <div class="scorecard-v">${typeof snapshot.qrisk10Yr === 'number' ? snapshot.qrisk10Yr.toFixed(1) + '%' : '—'}</div>
+              <div class="scorecard-sub mono">Lifetime: ${typeof snapshot.qriskLifetime === 'number' ? snapshot.qriskLifetime.toFixed(1) + '%' : '—'}</div>
+            </div>
+            <div class="scorecard-cell">
+              <div class="scorecard-k">Key Clinical Baselines</div>
+              <div class="scorecard-v">${esc(bpStr)}</div>
+              <div class="scorecard-sub mono">${esc(ldlStr)} · ${esc(nonHdlStr)}</div>
+            </div>
+          </div>
+
+          <div class="sheet-grid">
+            <div class="sheet-block">
+              <h5>Clinical Synthesis</h5>
+              <p>${esc(summary.clinicalSynthesis || '')}</p>
+              <h5>Cross-Protocol Reconciliation</h5>
+              <p>${esc(summary.crossProtocolReconciliation || '')}</p>
+            </div>
+            <div class="sheet-block">
+              <h5>Lipid Management Plan</h5>
+              <div class="lipid-targets-box">
+                <div><strong>Targets:</strong> ${esc(lipid.primaryTargets || 'Align with active LAI 2023 targets.')}</div>
+                <div><strong>Estimated Reduction:</strong> ${esc(lipid.estimatedLdlReductionNeeded || 'Assess baseline LDL-C.')}</div>
+              </div>
+              <ul class="clean-list">
+                ${safeList(lipid.pharmacotherapyStrategy).map((item) => `<li>${esc(item)}</li>`).join('')}
+              </ul>
+            </div>
+          </div>
+
+          <div class="sheet-grid">
+            <div class="sheet-block">
+              <h5>Non-Lipid Risk Reduction</h5>
+              <ul class="clean-list">
+                ${safeList(summary.nonLipidRiskReduction).map((item) => `<li>${esc(item)}</li>`).join('')}
+              </ul>
+            </div>
+            <div class="sheet-block">
+              <h5>Diagnostic &amp; Follow-Up Plan</h5>
+              <ul class="clean-list">
+                ${safeList(summary.diagnosticAndFollowUp).map((item) => `<li>${esc(item)}</li>`).join('')}
+              </ul>
+            </div>
+          </div>
+
+          <div class="sheet-counseling">
+            <h5>Patient Shared Decision-Making Talking Points</h5>
+            <ul class="clean-list">
+              ${safeList(summary.patientCounselingPoints).map((item) => `<li>${esc(item)}</li>`).join('')}
+            </ul>
+          </div>
+
+          <div class="sheet-caveats">
+            <strong>Protocol Calibration &amp; Decision-Support Caveats:</strong>
+            <ul>
+              ${safeList(summary.caveatsAndLimitations).map((item) => `<li>${esc(item)}</li>`).join('')}
+            </ul>
+          </div>
+        </div>
+
+        <div class="sheet-actions">
+          <button type="button" class="btn-secondary" id="copy-onepager-btn">${onePagerState.copied ? 'Copied Clinical Note' : 'Copy Plain-Text Summary'}</button>
+          <button type="button" class="btn-primary" id="print-onepager-btn">Print One-Pager</button>
+        </div>
+      `;
+    }
+
+    return `
+      <section class="onepager-shell" id="onepager-panel" aria-label="MedGemma 2 One-Pager Final Clinical Summary">
+        <div class="onepager-controls">
+          <div class="onepager-title-group">
+            <div class="protocol-kicker">MedGemma 2 · Final Clinical Synthesis</div>
+            <h3>One-Pager Final Summary &amp; Analysis</h3>
+            <p>Generates a unified, print-ready clinical one-pager reconciling LAI 2023, ASCVD, and QRISK3 outputs.</p>
+          </div>
+          <div class="onepager-engine-bar">
+            <div class="engine-select-wrap">
+              <label for="onepager-model-select">Clinical Summary Model</label>
+              <select id="onepager-model-select" ${onePagerState.loading ? 'disabled' : ''}>
+                ${optionsHtml}
+              </select>
+            </div>
+            <button type="button" class="btn-primary" id="generate-onepager-btn" ${onePagerState.loading ? 'disabled' : ''}>
+              ${onePagerState.loading ? 'Analyzing…' : onePagerState.data ? 'Regenerate One-Pager' : 'Generate One-Pager'}
+            </button>
+          </div>
+        </div>
+        <p class="onepager-status-note">${esc(statusHint)}</p>
+        ${bodyHtml}
+      </section>
+    `;
+  }
 
   function esc(str) {
     return String(str)
@@ -466,6 +837,7 @@
   function renderResults(res, p) {
     lastEvaluation = res;
     lastInput = p;
+    lastInputSignature = JSON.stringify(p);
 
     if (res.status === 'conflict') {
       resultsEl.innerHTML = `
@@ -518,6 +890,7 @@
           <button type="button" role="tab" class="seg-btn ${activeResultTab === 'lai' ? 'is-active' : ''}" data-tab="lai">LAI 2023</button>
           <button type="button" role="tab" class="seg-btn ${activeResultTab === 'ascvd' ? 'is-active' : ''}" data-tab="ascvd">ASCVD</button>
           <button type="button" role="tab" class="seg-btn ${activeResultTab === 'qrisk3' ? 'is-active' : ''}" data-tab="qrisk3">QRISK3</button>
+          <button type="button" role="tab" class="seg-btn ${activeResultTab === 'onepager' ? 'is-active' : ''}" data-tab="onepager">One-Pager</button>
         </div>
         <button type="button" class="btn-ghost" id="print-report-btn">Print Report</button>
       </div>
@@ -528,10 +901,17 @@
         ? `<section class="chart-card"><div class="detail-title">Cross-Protocol Risk Horizon Comparison</div>${buildComparisonSVG(res)}</section>`
         : '';
 
+    const onePagerHtml =
+      activeResultTab === 'onepager' || activeResultTab === 'all'
+        ? renderOnePagerSection(res, p)
+        : '';
+
     const sectionsHtml =
+      (activeResultTab === 'onepager' ? onePagerHtml : '') +
       (activeResultTab === 'all' || activeResultTab === 'lai' ? renderLAISection(res, p) : '') +
       (activeResultTab === 'all' || activeResultTab === 'ascvd' ? renderASCVDSection(res) : '') +
-      (activeResultTab === 'all' || activeResultTab === 'qrisk3' ? renderQRISK3Section(res) : '');
+      (activeResultTab === 'all' || activeResultTab === 'qrisk3' ? renderQRISK3Section(res) : '') +
+      (activeResultTab === 'all' ? onePagerHtml : '');
 
     resultsEl.innerHTML = severeBpBanner + summaryHtml + tabsHtml + chartHtml + sectionsHtml;
 
@@ -544,7 +924,81 @@
 
     const printBtn = document.getElementById('print-report-btn');
     if (printBtn) {
-      printBtn.addEventListener('click', () => window.print());
+      printBtn.addEventListener('click', () => {
+        document.body.classList.remove('print-onepager-only');
+        window.print();
+      });
+    }
+
+    const modelSelect = document.getElementById('onepager-model-select');
+    if (modelSelect) {
+      modelSelect.addEventListener('change', () => {
+        onePagerState.selectedModelKey = modelSelect.value;
+        onePagerState.error = null;
+        onePagerState.errorCode = null;
+      });
+    }
+
+    const genBtn = document.getElementById('generate-onepager-btn');
+    if (genBtn) {
+      genBtn.addEventListener('click', requestOnePagerSummary);
+    }
+
+    const refreshStaleBtn = document.getElementById('refresh-stale-onepager-btn');
+    if (refreshStaleBtn) {
+      refreshStaleBtn.addEventListener('click', requestOnePagerSummary);
+    }
+
+    const switchGeminiBtn = document.getElementById('switch-to-gemini-btn');
+    if (switchGeminiBtn) {
+      switchGeminiBtn.addEventListener('click', () => {
+        onePagerState.selectedModelKey = 'gemini:gemini-4-hydrogen';
+        requestOnePagerSummary();
+      });
+    }
+
+    const copyBtn = document.getElementById('copy-onepager-btn');
+    if (copyBtn && onePagerState.data) {
+      copyBtn.addEventListener('click', async () => {
+        const text = formatPlainTextOnePager(onePagerState.data);
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          onePagerState.copied = true;
+          renderResults(lastEvaluation, lastInput);
+          setTimeout(() => {
+            onePagerState.copied = false;
+            if (lastEvaluation && lastInput) renderResults(lastEvaluation, lastInput);
+          }, 2200);
+        } catch {
+          // Ignore clipboard denial cleanly
+        }
+      });
+    }
+
+    const printOnePagerBtn = document.getElementById('print-onepager-btn');
+    if (printOnePagerBtn) {
+      printOnePagerBtn.addEventListener('click', () => {
+        document.body.classList.add('print-onepager-only');
+        const cleanup = () => {
+          document.body.classList.remove('print-onepager-only');
+          window.removeEventListener('afterprint', cleanup);
+        };
+        window.addEventListener('afterprint', cleanup);
+        window.print();
+        setTimeout(cleanup, 1200);
+      });
     }
   }
 
@@ -751,9 +1205,21 @@
     },
   };
 
+  let isApplyingPreset = false;
+
+  function clearOnePagerState() {
+    onePagerState.data = null;
+    onePagerState.error = null;
+    onePagerState.errorCode = null;
+    onePagerState.generatedForSignature = '';
+    onePagerState.copied = false;
+  }
+
   function applyPreset(key) {
     const preset = PRESETS[key];
     if (!preset) return;
+    isApplyingPreset = true;
+    clearOnePagerState();
     form.reset();
     Object.entries(preset).forEach(([name, val]) => {
       const el = form.elements[name];
@@ -763,6 +1229,7 @@
     });
     updateDerivedReadouts();
     runCalculation(true);
+    isApplyingPreset = false;
   }
 
   // Event wiring
@@ -775,8 +1242,13 @@
   form.addEventListener('change', updateDerivedReadouts);
 
   form.addEventListener('reset', () => {
+    if (isApplyingPreset) return;
+    clearOnePagerState();
     setTimeout(() => {
       updateDerivedReadouts();
+      lastEvaluation = null;
+      lastInput = null;
+      lastInputSignature = '';
       resultsEl.innerHTML = `
         <section class="empty-stage">
           <h2>Ready for Clinical Assessment</h2>
@@ -810,6 +1282,8 @@
     });
   }
 
-  // Load the primary prevention preset on first load so the clinician immediately sees all 3 protocols in action
+  // Load server AI summary readiness and primary prevention preset on first load
   applyPreset('indianPrimary');
+  loadSummaryConfig();
 })();
+
