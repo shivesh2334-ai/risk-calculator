@@ -1014,7 +1014,8 @@
       return;
     }
     const p = collectFormValues();
-    const res = window.RiskEngines.evaluateAllProtocols(p, window.PREVENT_COEFFS);
+    const coefficients = typeof PREVENT_COEFFS === 'undefined' ? undefined : PREVENT_COEFFS;
+    const res = window.RiskEngines.evaluateAllProtocols(p, coefficients);
     renderResults(res, p);
     if (scrollOnMobile && window.innerWidth < 1024) {
       resultsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
