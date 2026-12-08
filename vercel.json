@@ -1,4 +1,5 @@
 {
+  "framework": "express",
   "cleanUrls": true,
   "headers": [
     {

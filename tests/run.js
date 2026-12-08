@@ -1,8 +1,8 @@
 // Comprehensive regression test suite across ASCVD (PCE, PREVENT, ACC Lifetime),
 // QRISK3-2017 (+ Lifetime), and LAI 2023 Consensus IV calculation engines.
 const assert = require('assert');
-const { PREVENT_COEFFS } = require('../js/prevent-coeffs.js');
-const R = require('../js/risk-engines.js');
+const { PREVENT_COEFFS } = require('../public/js/prevent-coeffs.js');
+const R = require('../public/js/risk-engines.js');
 
 const base = {
   age: 45,

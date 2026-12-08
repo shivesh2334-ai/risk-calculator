@@ -17,30 +17,9 @@ const { getSummaryConfig, generateClinicalOnePager } = require('./lib/summary-se
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
-const ROOT_DIR = __dirname;
+const PUBLIC_DIR = path.join(__dirname, 'public');
 
 app.use(express.json({ limit: '64kb' }));
-
-// Prevent serving server/config/library files as static assets
-const BLOCKED_PREFIXES = [
-  '/server.js',
-  '/package.json',
-  '/package-lock.json',
-  '/vercel.json',
-  '/metadata.json',
-  '/.env',
-  '/.env.example',
-  '/lib',
-  '/node_modules',
-  '/tests',
-];
-app.use((req, res, next) => {
-  const reqPath = req.path.toLowerCase();
-  if (BLOCKED_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(prefix + '/'))) {
-    return res.status(404).send('Not found');
-  }
-  next();
-});
 
 // Clinical One-Pager AI Configuration (non-secret availability flags only)
 app.get('/api/summary-config', (_req, res) => {
@@ -89,18 +68,17 @@ app.get('/_vercel/insights/script.js', (_req, res) => {
 });
 
 app.use(
-  express.static(ROOT_DIR, {
+  express.static(PUBLIC_DIR, {
     index: 'index.html',
     dotfiles: 'ignore',
     extensions: ['html'],
   })
 );
 
-app.get('/', (_req, res) => {
-  res.sendFile(path.join(ROOT_DIR, 'index.html'));
-});
+if (require.main === module) {
+  app.listen(PORT, HOST, () => {
+    console.log(`Server running at http://${HOST}:${PORT}`);
+  });
+}
 
-app.listen(PORT, HOST, () => {
-  console.log(`Server running at http://${HOST}:${PORT}`);
-});
-
+module.exports = app;

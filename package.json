@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check lib/summary-service.js && node --check js/prevent-coeffs.js && node --check js/risk-engines.js && node --check js/app.js",
-    "lint": "node --check server.js && node --check lib/summary-service.js && node --check js/prevent-coeffs.js && node --check js/risk-engines.js && node --check js/app.js",
+    "build": "node --check server.js && node --check lib/summary-service.js && node --check public/js/prevent-coeffs.js && node --check public/js/risk-engines.js && node --check public/js/app.js",
+    "lint": "node --check server.js && node --check lib/summary-service.js && node --check public/js/prevent-coeffs.js && node --check public/js/risk-engines.js && node --check public/js/app.js",
     "test": "node tests/run.js"
   },
   "dependencies": {
