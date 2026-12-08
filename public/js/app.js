@@ -21,9 +21,10 @@
   let lastInputSignature = '';
 
   // One-Pager AI Summary State
+  const defaultMedgemmaModel = 'google/medgemma-2-E4B-it';
   const onePagerState = {
     config: null,
-    selectedModelKey: 'medgemma2:google/medgemma-2-26B-A4B-it',
+    selectedModelKey: `medgemma2:${defaultMedgemmaModel}`,
     loading: false,
     error: null,
     errorCode: null,
@@ -39,7 +40,7 @@
     if (key === 'gemini') {
       return { engine: 'gemini', medgemmaVariant: null, geminiVariant: 'gemini-4-hydrogen' };
     }
-    const variant = key.startsWith('medgemma2:') ? key.slice('medgemma2:'.length) : 'google/medgemma-2-26B-A4B-it';
+    const variant = key.startsWith('medgemma2:') ? key.slice('medgemma2:'.length) : defaultMedgemmaModel;
     return { engine: 'medgemma2', medgemmaVariant: variant, geminiVariant: null };
   }
 
@@ -56,7 +57,7 @@
       if (!cfg || typeof cfg !== 'object') return;
       onePagerState.config = cfg;
       if (cfg.medgemmaConfigured) {
-        onePagerState.selectedModelKey = `medgemma2:${cfg.defaultMedgemmaModel || 'google/medgemma-2-26B-A4B-it'}`;
+        onePagerState.selectedModelKey = `medgemma2:${cfg.defaultMedgemmaModel || defaultMedgemmaModel}`;
       } else if (cfg.geminiConfigured) {
         onePagerState.selectedModelKey = `gemini:${cfg.defaultGeminiModel || 'gemini-4-hydrogen'}`;
       }
@@ -370,7 +371,7 @@
           <div class="onepager-title-group">
             <div class="protocol-kicker">MedGemma 2 · Final Clinical Synthesis</div>
             <h3>One-Pager Final Summary &amp; Analysis</h3>
-            <p>Generates a unified, print-ready clinical one-pager reconciling LAI 2023, ASCVD, and QRISK3 outputs.</p>
+            <p>Drafts a print-ready summary of the calculated LAI 2023, ASCVD, and QRISK3 outputs for validation.</p>
           </div>
           <div class="onepager-engine-bar">
             <div class="engine-select-wrap">
@@ -385,6 +386,7 @@
           </div>
         </div>
         <p class="onepager-status-note">${esc(statusHint)}</p>
+        <p class="onepager-status-note">Use synthetic cases with hosted free-tier services. Independently verify AI summaries against the calculator results.</p>
         ${bodyHtml}
       </section>
     `;
