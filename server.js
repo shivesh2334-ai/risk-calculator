@@ -27,12 +27,12 @@ app.get('/api/summary-config', (_req, res) => {
   res.json(getSummaryConfig());
 });
 
-// Clinical One-Pager Summary & Analysis Generation (MedGemma 2 + Gemini 4 Neon / Hydrogen)
+// Clinical One-Pager Summary & Analysis Generation
 app.post('/api/clinical-summary', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    const { input, engine, medgemmaVariant, geminiVariant } = req.body || {};
-    const result = await generateClinicalOnePager({ input, engine, medgemmaVariant, geminiVariant });
+    const { input, engine, geminiVariant } = req.body || {};
+    const result = await generateClinicalOnePager({ input, engine, geminiVariant });
     res.json(result);
   } catch (err) {
     const status = Number.isInteger(err && err.statusCode) ? err.statusCode : 500;

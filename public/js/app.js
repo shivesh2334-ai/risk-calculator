@@ -21,27 +21,19 @@
   let lastInputSignature = '';
 
   // One-Pager AI Summary State
-  const defaultMedgemmaModel = 'google/medgemma-2-E4B-it';
   const onePagerState = {
     config: null,
-    selectedModelKey: `medgemma2:${defaultMedgemmaModel}`,
+    selectedModelKey: 'claude',
     loading: false,
     error: null,
-    errorCode: null,
     data: null,
     generatedForSignature: '',
     copied: false,
   };
 
   function getEnginePayloadFromKey(key) {
-    if (key.startsWith('gemini:')) {
-      return { engine: 'gemini', medgemmaVariant: null, geminiVariant: key.slice('gemini:'.length) };
-    }
-    if (key === 'gemini') {
-      return { engine: 'gemini', medgemmaVariant: null, geminiVariant: 'gemini-4-hydrogen' };
-    }
-    const variant = key.startsWith('medgemma2:') ? key.slice('medgemma2:'.length) : defaultMedgemmaModel;
-    return { engine: 'medgemma2', medgemmaVariant: variant, geminiVariant: null };
+    const [engine, geminiVariant] = key.split(':');
+    return { engine, geminiVariant };
   }
 
   async function loadSummaryConfig() {
@@ -56,11 +48,9 @@
       const cfg = await resp.json();
       if (!cfg || typeof cfg !== 'object') return;
       onePagerState.config = cfg;
-      if (cfg.medgemmaConfigured) {
-        onePagerState.selectedModelKey = `medgemma2:${cfg.defaultMedgemmaModel || defaultMedgemmaModel}`;
-      } else if (cfg.geminiConfigured) {
-        onePagerState.selectedModelKey = `gemini:${cfg.defaultGeminiModel || 'gemini-4-hydrogen'}`;
-      }
+      onePagerState.selectedModelKey = cfg.recommendedEngine === 'gemini'
+        ? `gemini:${cfg.defaultGeminiModel}`
+        : cfg.recommendedEngine;
       if (lastEvaluation && lastInput) {
         renderResults(lastEvaluation, lastInput);
       }
@@ -132,16 +122,15 @@
   }
 
   async function requestOnePagerSummary() {
-    if (!lastInput || !lastEvaluation || lastEvaluation.status === 'conflict') return;
+    if (onePagerState.loading || !lastInput || !lastEvaluation || lastEvaluation.status === 'conflict') return;
 
     onePagerState.loading = true;
     onePagerState.error = null;
-    onePagerState.errorCode = null;
     onePagerState.copied = false;
     renderResults(lastEvaluation, lastInput);
 
     const reqSignature = lastInputSignature;
-    const { engine, medgemmaVariant, geminiVariant } = getEnginePayloadFromKey(onePagerState.selectedModelKey);
+    const { engine, geminiVariant } = getEnginePayloadFromKey(onePagerState.selectedModelKey);
 
     try {
       const resp = await fetch('/api/clinical-summary', {
@@ -153,7 +142,6 @@
         body: JSON.stringify({
           input: lastInput,
           engine,
-          medgemmaVariant,
           geminiVariant,
         }),
       });
@@ -165,19 +153,15 @@
 
       if (!resp.ok) {
         onePagerState.error = (body && body.error) || `Summary generation failed (HTTP ${resp.status}).`;
-        onePagerState.errorCode = (body && body.code) || null;
       } else if (!isValidOnePagerPayload(body)) {
         onePagerState.error = (body && body.error) || 'Received an unexpected non-JSON or incomplete response from /api/clinical-summary. Please reload the preview and try again.';
-        onePagerState.errorCode = 'INVALID_RESPONSE';
       } else {
         onePagerState.data = body;
         onePagerState.generatedForSignature = reqSignature;
         onePagerState.error = null;
-        onePagerState.errorCode = null;
       }
     } catch {
       onePagerState.error = 'Network error contacting /api/clinical-summary. Verify the local server is running.';
-      onePagerState.errorCode = 'NETWORK_ERROR';
     } finally {
       onePagerState.loading = false;
       if (lastEvaluation && lastInput) {
@@ -188,33 +172,17 @@
 
   function renderOnePagerSection(res, p) {
     const cfg = onePagerState.config;
-    const mgReady = Boolean(cfg && cfg.medgemmaConfigured);
-    const gemReady = Boolean(cfg && cfg.geminiConfigured);
     const isStale = Boolean(onePagerState.data && onePagerState.generatedForSignature !== lastInputSignature);
-
-    const optionsHtml = `
-      <option value="medgemma2:google/medgemma-2-26B-A4B-it" ${onePagerState.selectedModelKey === 'medgemma2:google/medgemma-2-26B-A4B-it' ? 'selected' : ''}>
-        MedGemma 2 · 26B-A4B MoE ${mgReady ? '(Connected)' : '(Endpoint Needed)'}
+    const options = [
+      ['claude', 'Claude', cfg?.claudeConfigured],
+      ['grok', 'Grok', cfg?.grokConfigured],
+      ...(cfg?.geminiModels || []).map(({ id, label }) => [`gemini:${id}`, label, cfg.geminiConfigured]),
+    ];
+    const optionsHtml = options.map(([key, label, configured]) => `
+      <option value="${esc(key)}" ${onePagerState.selectedModelKey === key ? 'selected' : ''}>
+        ${esc(label)}${cfg && !configured ? ' (key required)' : ''}
       </option>
-      <option value="medgemma2:google/medgemma-2-E4B-it" ${onePagerState.selectedModelKey === 'medgemma2:google/medgemma-2-E4B-it' ? 'selected' : ''}>
-        MedGemma 2 · E4B Compact ${mgReady ? '(Connected)' : '(Endpoint Needed)'}
-      </option>
-      <option value="gemini:gemini-4-hydrogen" ${onePagerState.selectedModelKey === 'gemini:gemini-4-hydrogen' ? 'selected' : ''}>
-        Gemini 4 Hydrogen · Free-Tier Eligible ${gemReady ? '(Connected)' : '(Key Needed)'}
-      </option>
-      <option value="gemini:gemini-3.1-flash-lite" ${onePagerState.selectedModelKey === 'gemini:gemini-3.1-flash-lite' ? 'selected' : ''}>
-        Gemini 3.1 Flash Lite · Free-Tier Eligible ${gemReady ? '(Connected)' : '(Key Needed)'}
-      </option>
-      <option value="gemini:gemini-4-neon" ${onePagerState.selectedModelKey === 'gemini:gemini-4-neon' ? 'selected' : ''}>
-        Gemini 4 Neon · Clinical Reasoning ${gemReady ? '(Connected)' : '(Key Needed)'}
-      </option>
-    `;
-
-    const statusHint = mgReady
-      ? 'MedGemma 2 server endpoint connected. Select MedGemma 2 or Gemini 4 to synthesize all three protocols into a print-ready one-pager.'
-      : gemReady
-        ? 'Your Gemini API key is connected for Gemini 4 Hydrogen, Gemini 3.1 Flash Lite, and Gemini 4 Neon. To also enable MedGemma 2 (26B-A4B / E4B), add MEDGEMMA_ENDPOINT_URL in Settings → Secrets.'
-        : 'Connect a MedGemma 2 endpoint via MEDGEMMA_ENDPOINT_URL or attach a Gemini API key in Settings → Secrets.';
+    `).join('');
 
     let bodyHtml = '';
 
@@ -229,15 +197,10 @@
         </div>
       `;
     } else if (onePagerState.error) {
-      const showSwitchToGemini = onePagerState.errorCode === 'MEDGEMMA_NOT_CONFIGURED' && gemReady;
       bodyHtml = `
         <div class="onepager-error" role="alert">
           <strong>Unable to Generate One-Pager</strong>
           <div>${esc(onePagerState.error)}</div>
-          ${showSwitchToGemini ? `
-            <div class="onepager-error-actions">
-              <button type="button" class="btn-primary" id="switch-to-gemini-btn">Generate Now with Gemini 4 Hydrogen</button>
-            </div>` : ''}
         </div>
       `;
     } else if (isValidOnePagerPayload(onePagerState.data)) {
@@ -366,10 +329,10 @@
     }
 
     return `
-      <section class="onepager-shell" id="onepager-panel" aria-label="MedGemma 2 One-Pager Final Clinical Summary">
+      <section class="onepager-shell" id="onepager-panel" aria-label="One-Pager Clinical Summary">
         <div class="onepager-controls">
           <div class="onepager-title-group">
-            <div class="protocol-kicker">MedGemma 2 · Final Clinical Synthesis</div>
+            <div class="protocol-kicker">AI Clinical Synthesis</div>
             <h3>One-Pager Final Summary &amp; Analysis</h3>
             <p>Drafts a print-ready summary of the calculated LAI 2023, ASCVD, and QRISK3 outputs for validation.</p>
           </div>
@@ -385,8 +348,7 @@
             </button>
           </div>
         </div>
-        <p class="onepager-status-note">${esc(statusHint)}</p>
-        <p class="onepager-status-note">Use synthetic cases with hosted free-tier services. Independently verify AI summaries against the calculator results.</p>
+        <p class="onepager-status-note">Generating a report sends calculator inputs and results to the selected AI provider. Use synthetic cases for testing and verify the report against the calculator results.</p>
         ${bodyHtml}
       </section>
     `;
@@ -937,7 +899,6 @@
       modelSelect.addEventListener('change', () => {
         onePagerState.selectedModelKey = modelSelect.value;
         onePagerState.error = null;
-        onePagerState.errorCode = null;
       });
     }
 
@@ -949,14 +910,6 @@
     const refreshStaleBtn = document.getElementById('refresh-stale-onepager-btn');
     if (refreshStaleBtn) {
       refreshStaleBtn.addEventListener('click', requestOnePagerSummary);
-    }
-
-    const switchGeminiBtn = document.getElementById('switch-to-gemini-btn');
-    if (switchGeminiBtn) {
-      switchGeminiBtn.addEventListener('click', () => {
-        onePagerState.selectedModelKey = 'gemini:gemini-4-hydrogen';
-        requestOnePagerSummary();
-      });
     }
 
     const copyBtn = document.getElementById('copy-onepager-btn');
@@ -1213,7 +1166,6 @@
   function clearOnePagerState() {
     onePagerState.data = null;
     onePagerState.error = null;
-    onePagerState.errorCode = null;
     onePagerState.generatedForSignature = '';
     onePagerState.copied = false;
   }
